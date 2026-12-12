@@ -915,18 +915,22 @@ Panel {
             }
           }
 
-          Row {
+          // Full-width rows: the German labels ("Bildschirm an (24 Std.)",
+          // "Verbraucht (24 Std.)") were wider than half the panel and the
+          // two pairs overlapped. One pair per line stays readable in every
+          // language.
+          Column {
             width: parent.width
-            spacing: Style.space(20)
+            spacing: Style.spacing.labelGap
 
             InfoPair {
-              width: (parent.width - parent.spacing) / 2
+              width: parent.width
               label: Commons.I18n.t("power.screenOn")
               value: root.usageDuration(root.usage.screen)
             }
 
             InfoPair {
-              width: (parent.width - parent.spacing) / 2
+              width: parent.width
               label: Commons.I18n.t("power.batteryUsed")
               value: Commons.I18n.formatNumber(Math.round(root.usage.used)) + "%"
             }

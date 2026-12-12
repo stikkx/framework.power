@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "stikkx.power",
   "name": "Framework Power",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "stikkx",
   "description": "Battery, power profile, and system stats, plus the Framework EC charge limit",
   "kinds": [
