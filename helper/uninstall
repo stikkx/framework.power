@@ -1,0 +1,20 @@
+#!/bin/bash
+# Removes the privileged helper and the polkit action of stikkx.power.
+# Run as root: pkexec /usr/local/libexec/stikkx-framework-charge-limit/uninstall
+
+set -euo pipefail
+export LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+readonly HELPER_DIR=/usr/local/libexec/stikkx-framework-charge-limit
+readonly POLICY=/usr/share/polkit-1/actions/de.stikkx.framework-charge-limit.policy
+readonly UNIT=/etc/systemd/system/stikkx-framework-charge-limit.service
+readonly STATE_DIR=/var/lib/stikkx-framework-charge-limit
+
+((EUID == 0)) || { echo "error=run as root" >&2; exit 1; }
+
+systemctl disable --now stikkx-framework-charge-limit.service >/dev/null 2>&1 || true
+rm -f -- "$UNIT" "$POLICY"
+systemctl daemon-reload
+rm -rf -- "$HELPER_DIR" "$STATE_DIR"
+echo "removed=stikkx-framework-charge-limit"

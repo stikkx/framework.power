@@ -1,0 +1,162 @@
+#!/bin/bash
+# Privileged helper for the stikkx.power Framework charge limit.
+# Adapted from the MIT-licensed DMS plugin "Framework Charge Limit"
+# (https://github.com/hbouttev/dms-framework-charge-limit).
+#
+# Installed root-owned under /usr/local/libexec/stikkx-framework-charge-limit/
+# together with a polkit action that lets the active local session run exactly
+# this program through pkexec without a password. It can only read the EC
+# battery charge limit and set it to a whole percentage from 25 to 100 through
+# Framework's own framework_tool.
+#
+# Usage:
+#   charge-limit get          print the current limit
+#   charge-limit set <N>      set the limit to N (25-100), then read it back
+#   charge-limit info         print the helper version and the framework_tool it uses
+#
+# Output is key=value lines on stdout (limit=, version=, tool=); errors are one
+# "error=<text>" line on stderr.
+
+set -uo pipefail
+export LC_ALL=C
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+umask 077
+
+readonly HELPER_VERSION=1
+readonly MIN_LIMIT=25
+readonly MAX_LIMIT=100
+readonly LOCK_FILE=/run/stikkx-framework-charge-limit.lock
+readonly STATE_DIR=/var/lib/stikkx-framework-charge-limit
+readonly STATE_FILE=$STATE_DIR/limit
+readonly TOOL_TIMEOUT=20
+readonly TOOL_CANDIDATES=(/usr/bin/framework_tool /usr/local/bin/framework_tool /usr/sbin/framework_tool /usr/local/sbin/framework_tool)
+
+fail() {
+    local code=$1
+    shift
+    printf 'error=%s\n' "$*" >&2
+    exit "$code"
+}
+
+usage() {
+    fail 2 "usage: charge-limit get | set <$MIN_LIMIT-$MAX_LIMIT> | apply | info"
+}
+
+root_only() {
+    local stat_out uid mode
+    stat_out=$(stat -Lc '%u %a' -- "$1" 2>/dev/null) || return 1
+    uid=${stat_out%% *}
+    mode=${stat_out##* }
+    [[ $uid == 0 ]] && (((8#$mode & 8#022) == 0))
+}
+
+trusted_executable() {
+    local path dir
+    path=$(readlink -e -- "$1" 2>/dev/null) || return 1
+    [[ -f $path && -x $path ]] || return 1
+    root_only "$path" || return 1
+    dir=${path%/*}
+    while [[ -n $dir ]]; do
+        root_only "$dir" || return 1
+        dir=${dir%/*}
+    done
+    root_only /
+}
+
+find_tool() {
+    local candidate
+    for candidate in "${TOOL_CANDIDATES[@]}"; do
+        if trusted_executable "$candidate"; then
+            printf '%s\n' "$candidate"
+            return 0
+        fi
+    done
+    return 1
+}
+
+summarize() {
+    printf '%s' "$1" | tr -cd '[:print:]\n' | sed '/^[[:space:]]*$/d' | tail -n 2 | tr '\n' ' ' | cut -c 1-300
+}
+
+# Sets LIMIT, or LAST_OUTPUT on failure. framework_tool reports EC errors in its
+# output but still exits with 0, so success is only its "Minimum X%, Maximum Y%" line.
+read_limit() {
+    local out re='Maximum ([0-9]{1,3})%'
+    out=$(timeout -k 2 "$TOOL_TIMEOUT" "$TOOL" --charge-limit 2>&1)
+    if [[ $out =~ $re ]]; then
+        LIMIT=$((10#${BASH_REMATCH[1]}))
+        return 0
+    fi
+    LAST_OUTPUT=$out
+    return 1
+}
+
+lock() {
+    exec 9>>"$LOCK_FILE" || fail 7 "cannot open $LOCK_FILE"
+    flock -w 30 9 || fail 7 "another charge-limit operation is still running"
+}
+
+# Remember the chosen limit so the boot service can re-apply it after the
+# firmware has put its own BIOS value back.
+save_state() {
+    mkdir -p "$STATE_DIR" || return 1
+    chmod 0755 "$STATE_DIR" || return 1
+    printf '%s\n' "$1" >"$STATE_FILE" || return 1
+    chmod 0644 "$STATE_FILE" || return 1
+}
+
+set_and_verify() {
+    local requested=$1
+    timeout -k 2 "$TOOL_TIMEOUT" "$TOOL" --charge-limit "$requested" >/dev/null 2>&1
+    read_limit || fail 5 "framework_tool could not read the charge limit back: $(summarize "$LAST_OUTPUT")"
+    ((LIMIT == requested)) || fail 6 "the EC reports $LIMIT% after setting $requested%"
+    save_state "$LIMIT" || fail 8 "the EC is set, but the chosen limit could not be saved"
+    printf 'limit=%s\n' "$LIMIT"
+}
+
+require_root_and_tool() {
+    ((EUID == 0)) || fail 3 "charge-limit must run as root (through pkexec)"
+    TOOL=$(find_tool) || fail 4 "framework_tool was not found in ${TOOL_CANDIDATES[*]}, or is not owned by root"
+    readonly TOOL
+}
+
+LIMIT=""
+LAST_OUTPUT=""
+
+case "${1:-}" in
+info)
+    (($# == 1)) || usage
+    printf 'version=%s\n' "$HELPER_VERSION"
+    printf 'tool=%s\n' "$(find_tool || true)"
+    ;;
+get)
+    (($# == 1)) || usage
+    require_root_and_tool
+    lock
+    read_limit || fail 5 "framework_tool could not read the charge limit: $(summarize "$LAST_OUTPUT")"
+    printf 'limit=%s\n' "$LIMIT"
+    ;;
+set)
+    (($# == 2)) || usage
+    [[ $2 =~ ^[0-9]{1,3}$ ]] || usage
+    requested=$((10#$2))
+    ((requested >= MIN_LIMIT && requested <= MAX_LIMIT)) || usage
+    require_root_and_tool
+    lock
+    set_and_verify "$requested"
+    ;;
+apply)
+    (($# == 1)) || usage
+    require_root_and_tool
+    [[ -f $STATE_FILE ]] || { printf 'limit=\n'; exit 0; }
+    saved=$(<"$STATE_FILE")
+    [[ $saved =~ ^[0-9]{1,3}$ ]] || fail 8 "saved charge limit is invalid"
+    saved=$((10#$saved))
+    ((saved >= MIN_LIMIT && saved <= MAX_LIMIT)) || fail 8 "saved charge limit is out of range"
+    lock
+    set_and_verify "$saved"
+    ;;
+*)
+    usage
+    ;;
+esac

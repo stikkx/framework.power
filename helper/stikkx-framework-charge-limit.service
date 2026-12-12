@@ -1,0 +1,11 @@
+[Unit]
+Description=Restore the Framework battery charge limit
+Documentation=file:///usr/local/libexec/stikkx-framework-charge-limit/charge-limit
+After=basic.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/libexec/stikkx-framework-charge-limit/charge-limit apply
+
+[Install]
+WantedBy=multi-user.target
